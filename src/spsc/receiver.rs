@@ -18,19 +18,6 @@ use crate::spsc::Inner;
 /// - If the buffer is empty, `recv` will asynchronously wait until an item is sent.
 /// - Once the channel is closed and all items are consumed, `recv` will return `None`.
 ///
-/// # Example
-/// ```
-/// use spsc::channel;
-///
-/// let (tx, rx) = channel::<i32>(16);
-///
-/// // In the consumer task
-/// tokio::spawn(async move {
-///     if let Some(value) = rx.recv().await {
-///         println!("Received: {}", value);
-///     }
-/// });
-/// ```
 #[derive(Debug)]
 pub struct Receiver<T> {
     pub(super) inner: Arc<Inner<T>>,
@@ -95,13 +82,6 @@ impl<T> Receiver<T> {
     /// pending or future `recv` calls will return `None` once all buffered
     /// items are consumed. This method also wakes any task currently
     /// waiting on `recv` to notify them of the closure.
-    ///
-    /// # Example
-    /// ```
-    /// let (tx, rx) = channel::<i32>(16);
-    /// rx.close();
-    /// assert!(rx.recv().await.is_none());
-    /// ```
     pub fn close(&self) {
         self.inner.closed.store(true, Ordering::Release);
         self.inner.waker.wake();
@@ -113,14 +93,6 @@ impl<T> Receiver<T> {
     /// consumption. It may not be entirely accurate in the presence of
     /// concurrent sends or receives, but it is useful for monitoring or
     /// debugging.
-    ///
-    /// # Example
-    /// ```
-    /// let (tx, rx) = channel::<i32>(16);
-    /// assert_eq!(rx.len(), 0);
-    /// tx.send(42).await.unwrap();
-    /// assert_eq!(rx.len(), 1);
-    /// ```
     pub fn len(&self) -> usize {
         let head = self.inner.head.load(Ordering::Acquire);
         let tail = self.inner.tail.load(Ordering::Acquire);
@@ -132,14 +104,6 @@ impl<T> Receiver<T> {
     /// This is equivalent to checking `rx.len() == 0`. If `true`, any
     /// call to `recv` will wait asynchronously for a value unless the
     /// channel is closed.
-    ///
-    /// # Example
-    /// ```
-    /// let (tx, rx) = channel::<i32>(16);
-    /// assert!(rx.is_empty());
-    /// tx.send(10).await.unwrap();
-    /// assert!(!rx.is_empty());
-    /// ```
     pub fn is_empty(&self) -> bool {
         self.inner.head.load(Ordering::Acquire) == self.inner.tail.load(Ordering::Acquire)
     }
@@ -149,14 +113,6 @@ impl<T> Receiver<T> {
     /// This is useful for determining whether sending a new value would
     /// block or require the sender to wait. It compares the current number
     /// of stored elements against the channel's capacity.
-    ///
-    /// # Example
-    /// ```
-    /// let (tx, rx) = channel::<i32>(2);
-    /// tx.send(1).await.unwrap();
-    /// tx.send(2).await.unwrap();
-    /// assert!(rx.is_full());
-    /// ```
     pub fn is_full(&self) -> bool {
         self.len() == self.inner.capacity
     }
@@ -179,21 +135,6 @@ impl<T> Receiver<T> {
 /// The stream holds a reference to the original `Receiver`. The `'a` lifetime
 /// ensures the `Receiver` lives at least as long as the stream.
 ///
-/// # Example
-/// ```
-/// use spsc::channel;
-/// use futures::stream::StreamExt;
-/// use tokio::spawn;
-///
-/// let (tx, rx) = channel::<i32>(16);
-/// let mut stream = ReceiverStream::new(&rx);
-///
-/// tokio::spawn(async move { tx.send(42).await.unwrap(); });
-///
-/// if let Some(value) = stream.next().await {
-///     assert_eq!(value, 42);
-/// }
-/// ```
 pub struct ReceiverStream<'a, T> {
     /// Reference to the underlying `Receiver`.
     receiver: &'a Receiver<T>,

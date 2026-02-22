@@ -14,18 +14,6 @@
 //! because only the producer ever writes to the tail slot, and only the consumer
 //! ever reads from the head slot.
 //!
-//! ## Example
-//! ```rust
-//! use spsc::channel;
-//! use tokio::spawn;
-//!
-//! let (tx, rx) = channel::<i32>(16);
-//!
-//! spawn(async move { tx.send(42).await.unwrap(); });
-//! let value = rx.recv().await.unwrap();
-//! assert_eq!(value, 42);
-//! ```
-
 use futures::task::AtomicWaker;
 use std::mem::MaybeUninit;
 use std::{
@@ -64,18 +52,6 @@ mod sender;
 ///   2. Only the consumer ever reads from `head` slots.
 /// - Requires `T: Send` to safely move items between tasks.
 /// - The channel is **not safe for multiple producers or consumers**.
-///
-/// # Example
-/// ```
-/// use spsc::channel;
-/// use tokio::spawn;
-///
-/// let (tx, rx) = channel::<i32>(16);
-///
-/// spawn(async move { tx.send(42).await.unwrap(); });
-/// let value = rx.recv().await.unwrap();
-/// assert_eq!(value, 42);
-/// ```
 #[derive(Debug)]
 struct Inner<T> {
     buffer: Box<[UnsafeCell<MaybeUninit<T>>]>,
@@ -116,17 +92,6 @@ impl<T> Inner<T> {
 /// - If the buffer is full, `send` will asynchronously wait until space becomes available.  
 /// - If the buffer is empty, `recv` will asynchronously wait until an item is sent.  
 /// - Closing the channel stops further sends and eventually causes `recv` to return `None`.
-///
-/// # Example
-/// ```
-/// use spsc::channel;
-/// use tokio::spawn;
-///
-/// let (tx, rx) = channel::<i32>(8);
-///
-/// spawn(async move { tx.send(1).await.unwrap(); });
-/// assert_eq!(rx.recv().await.unwrap(), 1);
-/// ```
 pub fn channel<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     let buf = (0..capacity)
         .into_iter()
@@ -158,7 +123,8 @@ pub use sender::Sender;
 
 #[cfg(test)]
 mod tests {
-    use crate::spsc::{SendError, channel};
+    use crate::spsc::{ReceiverStream, SendError, channel};
+    use futures::StreamExt;
 
     #[tokio::test]
     async fn test_basic_send_recv() {
@@ -171,16 +137,97 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_sender_drop_behavior() {
+    async fn test_fifo_ordering() {
+        let (tx, rx) = channel::<i32>(8);
+        for i in 0..5 {
+            tx.send(i).await.unwrap();
+        }
+        for i in 0..5 {
+            assert_eq!(rx.recv().await, Some(i));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_sender_drop_closes_channel() {
         let (tx, rx) = channel::<i32>(4);
         drop(tx);
         assert_eq!(rx.recv().await, None);
     }
 
     #[tokio::test]
-    async fn test_recv_drop_behavior() {
+    async fn test_receiver_drop_closes_channel() {
         let (tx, rx) = channel::<i32>(4);
         drop(rx);
         assert_eq!(tx.send(1).await, Err(SendError(1)));
+    }
+
+    #[tokio::test]
+    async fn test_receiver_close_stops_sender() {
+        let (tx, rx) = channel::<i32>(4);
+        rx.close();
+        assert_eq!(tx.send(1).await, Err(SendError(1)));
+    }
+
+    #[tokio::test]
+    async fn test_receiver_close_drains_remaining_items() {
+        let (tx, rx) = channel::<i32>(8);
+        tx.send(1).await.unwrap();
+        tx.send(2).await.unwrap();
+        tx.send(3).await.unwrap();
+        rx.close();
+
+        assert_eq!(rx.recv().await, Some(1));
+        assert_eq!(rx.recv().await, Some(2));
+        assert_eq!(rx.recv().await, Some(3));
+        assert_eq!(rx.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn test_len_tracks_items() {
+        let (tx, rx) = channel::<i32>(8);
+        assert_eq!(rx.len(), 0);
+        tx.send(1).await.unwrap();
+        assert_eq!(rx.len(), 1);
+        tx.send(2).await.unwrap();
+        assert_eq!(rx.len(), 2);
+        rx.recv().await;
+        assert_eq!(rx.len(), 1);
+        rx.recv().await;
+        assert_eq!(rx.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_is_empty() {
+        let (tx, rx) = channel::<i32>(4);
+        assert!(rx.is_empty());
+        tx.send(42).await.unwrap();
+        assert!(!rx.is_empty());
+        rx.recv().await;
+        assert!(rx.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_receiver_stream_yields_all_items() {
+        let (tx, rx) = channel::<i32>(8);
+        tx.send(10).await.unwrap();
+        tx.send(20).await.unwrap();
+        tx.send(30).await.unwrap();
+        drop(tx);
+
+        let mut stream = ReceiverStream::new(&rx);
+        assert_eq!(stream.next().await, Some(10));
+        assert_eq!(stream.next().await, Some(20));
+        assert_eq!(stream.next().await, Some(30));
+        assert_eq!(stream.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn test_send_error_recovers_value() {
+        let (tx, rx) = channel::<i32>(4);
+        drop(rx);
+        let err = tx.send(99).await.unwrap_err();
+        assert_eq!(err, SendError(99));
+        let SendError(value) = err;
+        assert_eq!(value, 99);
     }
 }
