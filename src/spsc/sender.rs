@@ -16,17 +16,6 @@ use crate::spsc::{Inner, SendError};
 /// - If the buffer is full, `send` will asynchronously wait until space becomes available.
 /// - If the channel is closed, `send` will return an error.
 ///
-/// # Example
-/// ```
-/// use spsc::channel;
-/// use tokio::spawn;
-///
-/// let (tx, rx) = channel::<i32>(16);
-///
-/// tokio::spawn(async move {
-///     tx.send(42).await.unwrap();
-/// });
-/// ```
 #[derive(Debug)]
 pub struct Sender<T> {
     pub(super) inner: Arc<Inner<T>>,
